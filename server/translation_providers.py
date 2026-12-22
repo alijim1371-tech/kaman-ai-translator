@@ -51,35 +51,25 @@ def _json_request(url, payload, headers=None):
 
 
 def _chunks(text, limit):
-    """Split at paragraph boundaries, then at whitespace without losing text."""
+    """Split text at whitespace boundaries without inventing paragraph breaks."""
     text = text or ""
-    if len(text) <= limit:
-        return [text]
-    paragraphs = text.split("\n\n")
-    chunks, current = [], ""
-    for paragraph in paragraphs:
-        pieces = [paragraph]
-        if len(paragraph) > limit:
-            pieces, part = [], ""
-            for word in paragraph.split(" "):
-                candidate = word if not part else part + " " + word
-                if len(candidate) > limit and part:
-                    pieces.append(part)
-                    part = word
-                else:
-                    part = candidate
-            if part:
-                pieces.append(part)
-        for piece in pieces:
-            candidate = piece if not current else current + "\n\n" + piece
-            if len(candidate) > limit and current:
-                chunks.append(current)
-                current = piece
+    chunks = []
+    start = 0
+    while start < len(text):
+        end = min(start + limit, len(text))
+        if end < len(text):
+            paragraph = text.rfind("\\n\\n", start, end)
+            if paragraph > start:
+                end = paragraph + 2
             else:
-                current = candidate
-    if current or not chunks:
-        chunks.append(current)
-    return chunks
+                boundary = text.rfind(" ", start, end)
+                if boundary > start:
+                    end = boundary + 1
+        if end <= start:
+            end = min(start + limit, len(text))
+        chunks.append(text[start:end])
+        start = end
+    return chunks or [text]
 
 
 class TranslationProvider:
@@ -107,8 +97,15 @@ class TranslationProvider:
         pieces = _chunks(text, 7000 if self.provider == "google" else 4500 if self.provider == "azure" else 12000)
         output = []
         for piece in pieces:
-            output.append(self._translate_one(piece, source, target, context))
-        return "\n\n".join(output)
+            leading = len(piece) - len(piece.lstrip())
+            trailing = len(piece) - len(piece.rstrip())
+            core_text = piece.strip()
+            if not core_text:
+                output.append(piece)
+                continue
+            translated = self._translate_one(core_text, source, target, context)
+            output.append(piece[:leading] + translated + (piece[len(piece) - trailing:] if trailing else ""))
+        return "".join(output)
 
     def _translate_one(self, text, source, target, context):
         if self.provider == "deepl":
