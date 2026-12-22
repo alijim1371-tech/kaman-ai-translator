@@ -56,7 +56,7 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertTrue(all(len(chunk) <= 1000 for chunk in chunks))
 
     def test_chunking_preserves_original_separators(self):
-        source = ("A paragraph with several words. " * 500) + "\\n\\n" + ("Second paragraph. " * 500)
+        source = ("A paragraph with several words. " * 500) + "\n\n" + ("Second paragraph. " * 500)
         chunks = _chunks(source, 900)
         self.assertEqual("".join(chunks), source)
         self.assertTrue(all(len(chunk) <= 900 for chunk in chunks))
