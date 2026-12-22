@@ -294,7 +294,9 @@ def make_epub(j, path):
             body = "".join(f"<p>{html.escape(p).replace(chr(10), '<br/>')}</p>" for p in (content or "").split("\n\n"))
             xhtml = f'<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="{lang}" xml:lang="{lang}" dir="{"rtl" if rtl else "ltr"}"><head><title>{title} — {n+1}</title><meta charset="utf-8"/></head><body><h1>{title}</h1>{body}</body></html>'
             z.writestr("OEBPS/" + name, xhtml)
-        z.writestr("OEBPS/nav.xhtml", f'<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><h1>{title}</h1><ol>{"".join(f"<li><a href=\\"page{n+1}.xhtml\\">Page {n+1}</a></li>" for n,_ in pages)}</ol></nav></body></html>')
+        nav_items = "".join('<li><a href="page' + str(n + 1) + '.xhtml">Page ' + str(n + 1) + '</a></li>' for n, _ in pages)
+        nav_xhtml = f'<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><h1>{title}</h1><ol>{nav_items}</ol></nav></body></html>'
+        z.writestr("OEBPS/nav.xhtml", nav_xhtml)
         z.writestr("OEBPS/content.opf", f'<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">urn:uuid:{j["id"]}</dc:identifier><dc:title>{title}</dc:title><dc:language>{lang}</dc:language></metadata><manifest>{"".join(manifest)}</manifest><spine>{"".join(spine)}</spine></package>')
 
 @app.get("/api/kaman/jobs/{job_id}/export")
