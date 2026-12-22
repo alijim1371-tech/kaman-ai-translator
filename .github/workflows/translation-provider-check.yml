@@ -1,0 +1,31 @@
+name: Translation provider adapter checks
+
+on:
+  pull_request:
+    paths:
+      - "server/app.py"
+      - "server/translation_providers.py"
+      - "server/Dockerfile"
+      - "tests/test_translation_providers.py"
+      - ".github/workflows/translation-provider-check.yml"
+  push:
+    branches: [main]
+    paths:
+      - "server/app.py"
+      - "server/translation_providers.py"
+      - "server/Dockerfile"
+      - "tests/test_translation_providers.py"
+      - ".github/workflows/translation-provider-check.yml"
+
+jobs:
+  adapter-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile backend modules
+        run: python -m py_compile server/app.py server/translation_providers.py
+      - name: Run provider adapter tests
+        run: python -m unittest discover -s tests -p 'test_translation_providers.py'
