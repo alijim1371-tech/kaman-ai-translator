@@ -58,7 +58,7 @@ def _chunks(text, limit):
     while start < len(text):
         end = min(start + limit, len(text))
         if end < len(text):
-            paragraph = text.rfind("\\n\\n", start, end)
+            paragraph = text.rfind("\n\n", start, end)
             if paragraph > start:
                 end = paragraph + 2
             else:
