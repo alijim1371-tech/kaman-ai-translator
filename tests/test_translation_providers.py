@@ -18,7 +18,7 @@ class ProviderAdapterTests(unittest.TestCase):
 
     def test_deepl_request_shape_and_result(self):
         adapter = TranslationProvider("deepl", "test-key", endpoint="https://api.deepl.com")
-        with patch("server.translation_providers._json_request",
+        with patch("translation_providers._json_request",
                    return_value={"translations": [{"text": "سلام"}]}) as request:
             self.assertEqual(adapter.translate("Hello", "en", "fa"), "سلام")
             args, kwargs = request.call_args
@@ -29,7 +29,7 @@ class ProviderAdapterTests(unittest.TestCase):
 
     def test_google_request_shape_and_result(self):
         adapter = TranslationProvider("google", "test-key")
-        with patch("server.translation_providers._json_request",
+        with patch("translation_providers._json_request",
                    return_value={"data": {"translations": [{"translatedText": "سلام"}]}}) as request:
             self.assertEqual(adapter.translate("Hello", "en", "fa"), "سلام")
             self.assertIn("/language/translate/v2?key=", request.call_args.args[0])
@@ -37,7 +37,7 @@ class ProviderAdapterTests(unittest.TestCase):
 
     def test_azure_request_shape_and_result(self):
         adapter = TranslationProvider("azure", "test-key", region="westeurope")
-        with patch("server.translation_providers._json_request",
+        with patch("translation_providers._json_request",
                    return_value=[{"translations": [{"text": "سلام"}]}]) as request:
             self.assertEqual(adapter.translate("Hello", "en", "fa"), "سلام")
             self.assertEqual(request.call_args.args[1], [{"text": "Hello"}])
