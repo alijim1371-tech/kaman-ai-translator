@@ -1,7 +1,10 @@
+import os
+import sys
 import unittest
 from unittest.mock import patch
 
-from server.translation_providers import TranslationProvider, ProviderError, _chunks
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "server"))
+from translation_providers import TranslationProvider, ProviderError, _chunks
 
 
 class ProviderAdapterTests(unittest.TestCase):
