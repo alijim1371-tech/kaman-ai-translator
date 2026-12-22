@@ -33,7 +33,7 @@ def _request(url, data=None, headers=None, timeout=45):
         body = exc.read().decode("utf-8", "replace")[:800]
         if exc.code in (401, 403):
             raise ProviderError("Authentication failed. Check the provider API key and region.") from exc
-        if exc.code == 429:
+        if exc.code in (429, 456):
             raise ProviderError("Provider rate limit or quota reached. Wait or check your plan.") from exc
         if exc.code in (400, 404, 413):
             raise ProviderError(f"Provider rejected the request (HTTP {exc.code}): {body}") from exc
