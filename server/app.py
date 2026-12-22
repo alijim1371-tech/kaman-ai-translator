@@ -36,8 +36,10 @@ JOBS = {}
 
 def public_job(j):
     return {
-        "id": j["id"], "status": j["status"], "progress": j.get("progress", 0),
+        "id": j["id"], "job_id": j["id"], "status": j["status"], "progress": j.get("progress", 0),
         "total_pages": j.get("total_pages", 0), "completed_pages": j.get("completed_pages", 0),
+        "translated_pages": j.get("completed_pages", 0), "reviewed_pages": 0,
+        "current_page": min(j.get("total_pages", 0), j.get("completed_pages", 0) + 1) if j.get("status") == "processing" else None,
         "message": j.get("message", ""), "error": j.get("error"),
         "direction": j.get("direction"), "source_name": j.get("source_name"),
         "available_exports": ["docx", "epub", "pdf"] if j["status"] == "completed" else [],
@@ -227,10 +229,28 @@ def pause_job(job_id: str):
         return public_job(j)
 
 @app.post("/api/kaman/jobs/{job_id}/resume")
-def resume_job(job_id: str):
+async def resume_job(
+    job_id: str,
+    provider: str = Form("gemini"),
+    api_key: str = Form(""),
+    model: str = Form(""),
+    base_url: str = Form(""),
+    direction: str = Form("en2fa"),
+    quality_mode: str = Form("max")
+):
     with LOCK:
         j = JOBS.get(job_id)
         if not j: raise HTTPException(404, "Job not found")
+        if not api_key.strip():
+            raise HTTPException(400, "An API key is required to resume translation")
+        if provider not in ("gemini", "openai", "anthropic"):
+            raise HTTPException(400, "Unsupported provider")
+        j["provider"] = provider
+        j["api_key"] = api_key.strip()
+        j["model"] = model.strip()
+        j["base_url"] = base_url.strip()
+        j["direction"] = direction if direction in core.DIRECTIONS else j["direction"]
+        j["quality_mode"] = quality_mode if quality_mode in ("max", "fast") else "max"
         if j["status"] == "failed":
             j["error"] = None
         j["paused"] = False
