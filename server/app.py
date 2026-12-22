@@ -46,6 +46,9 @@ def public_job(j):
 def worker(job_id):
     with LOCK:
         j = JOBS[job_id]
+        if j.get("worker_active"):
+            return
+        j["worker_active"] = True
         j["status"] = "processing"
     doc = None
     try:
@@ -130,6 +133,8 @@ def worker(job_id):
             doc.close()
         j["api_key"] = ""
         j["finished_at"] = time.time()
+        with LOCK:
+            j["worker_active"] = False
 
 @app.get("/healthz")
 @app.get("/api/kaman/healthz")
@@ -216,7 +221,7 @@ def resume_job(job_id: str):
             j["error"] = None
         j["paused"] = False
         j["cancelled"] = False
-        if j["status"] in ("paused", "failed", "cancelled"):
+        if j["status"] in ("failed", "cancelled"):
             threading.Thread(target=worker, args=(job_id,), daemon=True).start()
         return public_job(j)
 
