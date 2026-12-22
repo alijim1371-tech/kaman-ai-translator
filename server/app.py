@@ -40,7 +40,10 @@ def public_job(j):
         "total_pages": j.get("total_pages", 0), "completed_pages": j.get("completed_pages", 0),
         "message": j.get("message", ""), "error": j.get("error"),
         "direction": j.get("direction"), "source_name": j.get("source_name"),
-        "available_exports": ["docx", "epub", "pdf"] if j["status"] == "completed" else []
+        "available_exports": ["docx", "epub", "pdf"] if j["status"] == "completed" else [],
+        "started_at": j.get("started_at"), "updated_at": j.get("updated_at"),
+        "elapsed_seconds": round(max(0, time.time() - j["started_at"])) if j.get("started_at") else 0,
+        "estimated_remaining_seconds": (round(j.get("average_page_seconds", 0) * max(0, j.get("total_pages", 0) - j.get("completed_pages", 0))) if j.get("average_page_seconds") and j.get("status") in ("processing", "queued", "paused") else (0 if j.get("status") == "completed" else None))
     }
 
 def worker(job_id):
@@ -50,6 +53,8 @@ def worker(job_id):
             return
         j["worker_active"] = True
         j["status"] = "processing"
+        j.setdefault("started_at", time.time())
+        j["updated_at"] = time.time()
     doc = None
     try:
         doc = pymupdf.open(j["source_path"])
@@ -88,6 +93,7 @@ def worker(job_id):
                 continue
             j["status"] = "processing"
             page = doc.load_page(page_no)
+            page_started = time.time()
             def keep_running():
                 return not j["cancelled"] and not j["paused"]
             try:
@@ -119,6 +125,12 @@ def worker(job_id):
             store.context_tail = new_tail or store.context_tail
             store.save()
             j["completed_pages"] = store.count()
+            page_duration = max(0.1, time.time() - page_started)
+            previous_samples = j.get("timed_pages", 0)
+            previous_average = j.get("average_page_seconds", 0.0)
+            j["average_page_seconds"] = ((previous_average * previous_samples) + page_duration) / (previous_samples + 1)
+            j["timed_pages"] = previous_samples + 1
+            j["updated_at"] = time.time()
             j["progress"] = round(100 * j["completed_pages"] / max(1, total), 1)
         if j["status"] not in ("cancelled",):
             j["status"] = "completed" if store.count() >= total else ("paused" if j["paused"] else "failed")
@@ -133,6 +145,7 @@ def worker(job_id):
             doc.close()
         j["api_key"] = ""
         j["finished_at"] = time.time()
+        j["updated_at"] = j["finished_at"]
         with LOCK:
             j["worker_active"] = False
 
@@ -190,7 +203,8 @@ async def create_job(
         "temperature": max(0.0, min(1.0, temperature)),
         "quality_mode": quality_mode if quality_mode in ("max", "fast") else "max",
         "source_path": source_path, "source_name": Path(file.filename or "book").name,
-        "paused": False, "cancelled": False
+        "paused": False, "cancelled": False, "started_at": None,
+        "updated_at": time.time(), "average_page_seconds": 0.0, "timed_pages": 0
     }
     with LOCK: JOBS[job_id] = job
     threading.Thread(target=worker, args=(job_id,), daemon=True).start()
