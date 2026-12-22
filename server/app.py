@@ -29,6 +29,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from xml.sax.saxutils import escape
 
 import kaman_core as core
+from translation_providers import TranslationProvider, ProviderError, test_provider
 
 app = FastAPI(title="Kaman Book Translation Engine", version="1.0.0")
 LOCK = threading.RLock()
@@ -47,6 +48,31 @@ def public_job(j):
         "elapsed_seconds": round(max(0, time.time() - j["started_at"])) if j.get("started_at") else 0,
         "estimated_remaining_seconds": (round(j.get("average_page_seconds", 0) * max(0, j.get("total_pages", 0) - j.get("completed_pages", 0))) if j.get("average_page_seconds") and j.get("status") in ("processing", "queued", "paused") else (0 if j.get("status") == "completed" else None))
     }
+
+def translate_direct_page(provider, page_obj, direction, rich_context, source_path, should_continue):
+    """Translate a text-only page through a dedicated MT API.
+
+    OCR/image-bearing pages are rejected explicitly rather than silently
+    dropping text embedded in figures or scans.
+    """
+    if should_continue and not should_continue():
+        raise core.CancelledError()
+    extraction = core.extract_page_structured(page_obj, source_path=source_path)
+    if extraction.get("has_image"):
+        raise ProviderError(
+            "This page contains images or scanned content. DeepL, Google Cloud Translation, "
+            "and Azure Translator handle text only here; use an AI/OCR provider for this page."
+        )
+    source_text = (extraction.get("text") or "").strip()
+    if not source_text:
+        return "", "", None
+    source_lang, target_lang = direction.split("2", 1)
+    context = (rich_context or "")[:5000]
+    translated = provider.translate(source_text, source_lang, target_lang, context=context)
+    if should_continue and not should_continue():
+        raise core.CancelledError()
+    return translated, translated[-1200:], source_text
+
 
 def worker(job_id):
     with LOCK:
@@ -81,7 +107,15 @@ def worker(job_id):
             store.save()
         book_context = core.build_book_context(doc=doc, source_path=j["source_path"], structure=structure)
         rich_context = json.dumps(book_context, ensure_ascii=False)
-        engine = core.make_engine(cfg, proxy_url="")
+        direct_provider = None
+        if j["provider"] in ("deepl", "google", "azure"):
+            direct_provider = TranslationProvider(
+                j["provider"], j["api_key"], j.get("azure_region", ""),
+                j.get("provider_endpoint", "")
+            )
+            engine = None
+        else:
+            engine = core.make_engine(cfg, proxy_url="")
         j["total_pages"] = total
         j["completed_pages"] = store.count()
         for page_no in range(total):
@@ -99,14 +133,20 @@ def worker(job_id):
             def keep_running():
                 return not j["cancelled"] and not j["paused"]
             try:
-                translated, new_tail, source = core.translate_page(
-                    engine, page, cfg, j["direction"],
-                    context_tail=store.context_tail,
-                    structure_block=None,
-                    should_continue=keep_running,
-                    source_path=j["source_path"],
-                    rich_context=rich_context
-                )
+                if direct_provider:
+                    translated, new_tail, source = translate_direct_page(
+                        direct_provider, page, j["direction"], rich_context,
+                        j["source_path"], keep_running
+                    )
+                else:
+                    translated, new_tail, source = core.translate_page(
+                        engine, page, cfg, j["direction"],
+                        context_tail=store.context_tail,
+                        structure_block=None,
+                        should_continue=keep_running,
+                        source_path=j["source_path"],
+                        rich_context=rich_context
+                    )
             except core.CancelledError:
                 if j["cancelled"]:
                     j["status"] = "cancelled"
@@ -117,12 +157,18 @@ def worker(job_id):
                 if j["cancelled"]:
                     j["status"] = "cancelled"
                     break
-                translated, new_tail, source = core.translate_page(
-                    engine, page, cfg, j["direction"],
-                    context_tail=store.context_tail,
-                    should_continue=keep_running,
-                    source_path=j["source_path"], rich_context=rich_context
-                )
+                if direct_provider:
+                    translated, new_tail, source = translate_direct_page(
+                        direct_provider, page, j["direction"], rich_context,
+                        j["source_path"], keep_running
+                    )
+                else:
+                    translated, new_tail, source = core.translate_page(
+                        engine, page, cfg, j["direction"],
+                        context_tail=store.context_tail,
+                        should_continue=keep_running,
+                        source_path=j["source_path"], rich_context=rich_context
+                    )
             store.set(page_no, translated or "")
             store.context_tail = new_tail or store.context_tail
             store.save()
@@ -151,6 +197,35 @@ def worker(job_id):
         with LOCK:
             j["worker_active"] = False
 
+@app.get("/api/kaman/providers")
+def list_translation_providers():
+    return {
+        "providers": [
+            {"id": "gemini", "name": "Google Gemini", "kind": "ai", "supports_images": True},
+            {"id": "openai", "name": "OpenAI-compatible", "kind": "ai", "supports_images": True},
+            {"id": "anthropic", "name": "Anthropic Claude", "kind": "ai", "supports_images": True},
+            {"id": "deepl", "name": "DeepL", "kind": "machine_translation", "supports_images": False},
+            {"id": "google", "name": "Google Cloud Translation", "kind": "machine_translation", "supports_images": False},
+            {"id": "azure", "name": "Microsoft Azure Translator", "kind": "machine_translation", "supports_images": False}
+        ]
+    }
+
+
+@app.post("/api/kaman/providers/test")
+def test_translation_provider(
+    provider: str = Form(...),
+    api_key: str = Form(...),
+    azure_region: str = Form(""),
+    provider_endpoint: str = Form("")
+):
+    if provider not in ("deepl", "google", "azure"):
+        raise HTTPException(400, "Only dedicated translation APIs can be tested here")
+    try:
+        return test_provider(provider, api_key, azure_region, provider_endpoint)
+    except ProviderError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.get("/healthz")
 @app.get("/api/kaman/healthz")
 def health():
@@ -165,14 +240,18 @@ async def create_job(
     model: str = Form(""),
     base_url: str = Form(""),
     temperature: float = Form(0.1),
-    quality_mode: str = Form("max")
+    quality_mode: str = Form("max"),
+    azure_region: str = Form(""),
+    provider_endpoint: str = Form("")
 ):
     if direction not in core.DIRECTIONS:
         raise HTTPException(400, "Unsupported translation direction")
-    if provider not in ("gemini", "openai", "anthropic"):
+    if provider not in ("gemini", "openai", "anthropic", "deepl", "google", "azure"):
         raise HTTPException(400, "Unsupported provider")
-    if provider in ("gemini", "anthropic") and not api_key.strip():
+    if provider in ("gemini", "anthropic", "deepl", "google", "azure") and not api_key.strip():
         raise HTTPException(400, "An API key is required for this provider")
+    if provider == "azure" and not azure_region.strip():
+        raise HTTPException(400, "Azure Translator requires the resource region")
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in (".pdf", ".epub"):
         raise HTTPException(415, "Upload a PDF or EPUB file")
@@ -202,6 +281,7 @@ async def create_job(
         "completed_pages": 0, "message": "Queued", "error": None,
         "direction": direction, "provider": provider, "api_key": api_key,
         "model": model.strip(), "base_url": base_url.strip(),
+        "azure_region": azure_region.strip(), "provider_endpoint": provider_endpoint.strip(),
         "temperature": max(0.0, min(1.0, temperature)),
         "quality_mode": quality_mode if quality_mode in ("max", "fast") else "max",
         "source_path": source_path, "source_name": Path(file.filename or "book").name,
@@ -236,19 +316,25 @@ async def resume_job(
     model: str = Form(""),
     base_url: str = Form(""),
     direction: str = Form("en2fa"),
-    quality_mode: str = Form("max")
+    quality_mode: str = Form("max"),
+    azure_region: str = Form(""),
+    provider_endpoint: str = Form("")
 ):
     with LOCK:
         j = JOBS.get(job_id)
         if not j: raise HTTPException(404, "Job not found")
         if not api_key.strip():
             raise HTTPException(400, "An API key is required to resume translation")
-        if provider not in ("gemini", "openai", "anthropic"):
+        if provider not in ("gemini", "openai", "anthropic", "deepl", "google", "azure"):
             raise HTTPException(400, "Unsupported provider")
+        if provider == "azure" and not azure_region.strip():
+            raise HTTPException(400, "Azure Translator requires the resource region")
         j["provider"] = provider
         j["api_key"] = api_key.strip()
         j["model"] = model.strip()
         j["base_url"] = base_url.strip()
+        j["azure_region"] = azure_region.strip()
+        j["provider_endpoint"] = provider_endpoint.strip()
         j["direction"] = direction if direction in core.DIRECTIONS else j["direction"]
         j["quality_mode"] = quality_mode if quality_mode in ("max", "fast") else "max"
         if j["status"] == "failed":
